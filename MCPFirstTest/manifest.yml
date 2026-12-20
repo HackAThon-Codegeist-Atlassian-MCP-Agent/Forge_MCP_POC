@@ -19,6 +19,10 @@ permissions:
   scopes:
     - read:board-scope:jira-software
     - read:issue-details:jira
+    - read:graph:issue:jira
+    - read:graph:issue-status:jira
+    - read:graph:user:atlassian
+    - read:graph:project:jira
 app:
   runtime:
     name: nodejs26.x

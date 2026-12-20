@@ -6,11 +6,16 @@ import ForgeReconciler, {
   Heading,
   Inline,
   Label,
+  Link,
   Lozenge,
   SectionMessage,
   Select,
   Spinner,
   Stack,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Text,
   useProductContext,
 } from '@forge/react';
@@ -30,70 +35,51 @@ const statusAppearance = (statusCategoryKey) => {
   return 'default';
 };
 
-const App = () => {
-  const context = useProductContext();
-  const boardId = context?.extension?.board?.id;
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [data, setData] = useState(null);
-  const [selectedStatus, setSelectedStatus] = useState(ALL_STATUSES);
+const issueKeyCell = (issue) => {
+  if (issue.webUrl) {
+    return (
+      <Link href={issue.webUrl} openNewTab>
+        {issue.key || issue.id}
+      </Link>
+    );
+  }
 
-  useEffect(() => {
-    if (!context) {
-      return;
-    }
+  return issue.key || issue.id;
+};
 
-    const loadIssues = async () => {
-      setLoading(true);
-      setError('');
-
-      try {
-        const result = await invoke('getBoardIssuesByStatus', { boardId });
-
-        if (result?.error) {
-          setData(null);
-          setError(result.error);
-          return;
-        }
-
-        setData(result);
-      } catch (invokeError) {
-        const message =
-          invokeError instanceof Error ? invokeError.message : 'Failed to load board issues.';
-        console.error('Failed to load board issues:', invokeError);
-        setData(null);
-        setError(message);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    loadIssues();
-  }, [boardId, context]);
-
-  const groups = data?.groups || [];
-  const issues = data?.issues || [];
-
-  const statusOptions = useMemo(
-    () => [
-      { label: 'All statuses', value: ALL_STATUSES },
-      ...groups.map((group) => ({
-        label: `${group.statusName} (${group.count})`,
-        value: group.statusName,
-      })),
+const boardIssueRows = (issues) =>
+  (issues || []).map((issue) => ({
+    key: issue.id || issue.key,
+    cells: [
+      { key: `${issue.key}-key`, content: issue.key },
+      { key: `${issue.key}-summary`, content: issue.summary },
+      {
+        key: `${issue.key}-status`,
+        content: (
+          <Lozenge appearance={statusAppearance(issue.statusCategoryKey)}>{issue.statusName}</Lozenge>
+        ),
+      },
     ],
-    [groups]
-  );
+  }));
 
-  const visibleIssues = useMemo(() => {
-    if (selectedStatus === ALL_STATUSES) {
-      return issues;
-    }
+const graphWorkItemRows = (issues) =>
+  (issues || []).map((issue) => ({
+    key: issue.id || issue.key,
+    cells: [
+      { key: `${issue.id}-key`, content: issueKeyCell(issue) },
+      { key: `${issue.id}-summary`, content: issue.summary },
+      { key: `${issue.id}-assignee`, content: issue.assigneeName || 'Unassigned' },
+      {
+        key: `${issue.id}-status`,
+        content: (
+          <Lozenge appearance={statusAppearance(issue.statusCategoryKey)}>{issue.statusName}</Lozenge>
+        ),
+      },
+    ],
+  }));
 
-    return issues.filter((issue) => issue.statusName === selectedStatus);
-  }, [issues, selectedStatus]);
-
-  const summaryRows = groups.map((group) => ({
+const statusSummaryRows = (groups) =>
+  (groups || []).map((group) => ({
     key: group.statusName,
     cells: [
       {
@@ -109,39 +95,185 @@ const App = () => {
     ],
   }));
 
-  const issueRows = visibleIssues.map((issue) => ({
-    key: issue.id || issue.key,
-    cells: [
-      { key: `${issue.key}-key`, content: issue.key },
-      { key: `${issue.key}-summary`, content: issue.summary },
-      {
-        key: `${issue.key}-status`,
-        content: (
-          <Lozenge appearance={statusAppearance(issue.statusCategoryKey)}>{issue.statusName}</Lozenge>
-        ),
-      },
-    ],
-  }));
+const statusFilterOptions = (groups) => [
+  { label: 'All statuses', value: ALL_STATUSES },
+  ...(groups || []).map((group) => ({
+    label: `${group.statusName} (${group.count})`,
+    value: group.statusName,
+  })),
+];
+
+const filterIssuesByStatus = (issues, selectedStatus) => {
+  if (selectedStatus === ALL_STATUSES) {
+    return issues || [];
+  }
+
+  return (issues || []).filter((issue) => issue.statusName === selectedStatus);
+};
+
+const App = () => {
+  const context = useProductContext();
+  const boardId = context?.extension?.board?.id;
+  const projectId = context?.extension?.project?.id;
+  const projectKey = context?.extension?.project?.key;
+  const [loading, setLoading] = useState(true);
+  const [boardData, setBoardData] = useState(null);
+  const [boardError, setBoardError] = useState('');
+  const [echo, setEcho] = useState('');
+  const [echoError, setEchoError] = useState('');
+  const [spaceData, setSpaceData] = useState(null);
+  const [spaceError, setSpaceError] = useState('');
+  const [myWork, setMyWork] = useState(null);
+  const [myWorkError, setMyWorkError] = useState('');
+  const [boardStatus, setBoardStatus] = useState(ALL_STATUSES);
+  const [graphStatus, setGraphStatus] = useState(ALL_STATUSES);
+  const [selectedWorkItemId, setSelectedWorkItemId] = useState('');
+  const [relatedWork, setRelatedWork] = useState(null);
+  const [relatedError, setRelatedError] = useState('');
+  const [relatedLoading, setRelatedLoading] = useState(false);
+
+  useEffect(() => {
+    if (!context) {
+      return;
+    }
+
+    const loadBoardAction = async () => {
+      setLoading(true);
+      setBoardError('');
+      setEcho('');
+      setEchoError('');
+      setSpaceError('');
+      setMyWorkError('');
+      setBoardData(null);
+      setSpaceData(null);
+      setMyWork(null);
+      setRelatedWork(null);
+      setRelatedError('');
+      setSelectedWorkItemId('');
+      setBoardStatus(ALL_STATUSES);
+      setGraphStatus(ALL_STATUSES);
+
+      try {
+        // Load the original Jira board call and the Teamwork Graph queries together
+        // so the user can switch tabs without waiting for a second request.
+        const [boardResult, echoResult, spaceResult, myWorkResult] = await Promise.all([
+          invoke('getBoardIssuesByStatus', { boardId }),
+          invoke('echoTeamworkGraph'),
+          invoke('getSpaceWorkItemsFromGraph', { projectId, projectKey }),
+          invoke('getMyWorkItemsFromGraph'),
+        ]);
+
+        if (echoResult?.error) {
+          setEchoError(echoResult.error);
+        } else {
+          setEcho(echoResult?.echo || '');
+        }
+
+        if (boardResult?.error) {
+          setBoardError(boardResult.error);
+        } else {
+          setBoardData(boardResult);
+        }
+
+        if (spaceResult?.error) {
+          setSpaceError(spaceResult.error);
+        } else {
+          setSpaceData(spaceResult);
+        }
+
+        if (myWorkResult?.error) {
+          setMyWorkError(myWorkResult.error);
+        } else {
+          setMyWork(myWorkResult);
+        }
+      } catch (invokeError) {
+        const message =
+          invokeError instanceof Error ? invokeError.message : 'Failed to load issues by status.';
+        console.error('Failed to load issues by status:', invokeError);
+        setBoardError(message);
+        setSpaceError(message);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    loadBoardAction();
+  }, [boardId, context, projectId, projectKey]);
+
+  useEffect(() => {
+    if (!selectedWorkItemId) {
+      setRelatedWork(null);
+      setRelatedError('');
+      return;
+    }
+
+    const loadRelatedWork = async () => {
+      setRelatedLoading(true);
+      setRelatedError('');
+      setRelatedWork(null);
+
+      try {
+        const result = await invoke('getRelatedWorkItemsFromGraph', {
+          workItemId: selectedWorkItemId,
+        });
+
+        if (result?.error) {
+          setRelatedError(result.error);
+          return;
+        }
+
+        setRelatedWork(result);
+      } catch (invokeError) {
+        const message =
+          invokeError instanceof Error
+            ? invokeError.message
+            : 'Failed to load related Teamwork Graph work.';
+        console.error('Failed to load related Teamwork Graph work:', invokeError);
+        setRelatedError(message);
+      } finally {
+        setRelatedLoading(false);
+      }
+    };
+
+    loadRelatedWork();
+  }, [selectedWorkItemId]);
+
+  const boardGroups = boardData?.groups || [];
+  const boardIssues = boardData?.issues || [];
+  const graphGroups = spaceData?.groups || [];
+  const graphIssues = spaceData?.issues || [];
+
+  const boardStatusOptions = useMemo(() => statusFilterOptions(boardGroups), [boardGroups]);
+  const graphStatusOptions = useMemo(() => statusFilterOptions(graphGroups), [graphGroups]);
+  const visibleBoardIssues = useMemo(
+    () => filterIssuesByStatus(boardIssues, boardStatus),
+    [boardIssues, boardStatus]
+  );
+  const visibleGraphIssues = useMemo(
+    () => filterIssuesByStatus(graphIssues, graphStatus),
+    [graphIssues, graphStatus]
+  );
+  const relatedOptions = useMemo(
+    () =>
+      graphIssues.map((issue) => ({
+        label: `${issue.key} ${issue.summary}`.trim(),
+        value: issue.id,
+      })),
+    [graphIssues]
+  );
+
+  const echoMessage = echoError ? (
+    <SectionMessage appearance="error" title="Teamwork Graph echo failed">
+      <Text>{echoError}</Text>
+    </SectionMessage>
+  ) : echo ? (
+    <SectionMessage appearance="success" title="Teamwork Graph connected">
+      <Text>Echo query returned: {echo}</Text>
+    </SectionMessage>
+  ) : null;
 
   if (!context || loading) {
-    return <Spinner label="Loading board issues" size="medium" />;
-  }
-
-  if (error) {
-    return (
-      <SectionMessage appearance="error" title="Unable to load issues">
-        <Text>{error}</Text>
-      </SectionMessage>
-    );
-  }
-
-  if (!issues.length) {
-    return (
-      <EmptyState
-        header="No issues on this board"
-        description="This board has no issues that you can view."
-      />
-    );
+    return <Spinner label="Loading issues by status" size="medium" />;
   }
 
   return (
@@ -149,55 +281,282 @@ const App = () => {
       <Heading as="h2" size="medium">
         Issues by status
       </Heading>
-      <Text>
-        {data.total} issue{data.total === 1 ? '' : 's'} on this board, grouped by status.
-      </Text>
-      {data.truncated ? (
-        <SectionMessage appearance="warning" title="Partial results">
-          <Text>Only the first {data.total} issues were loaded.</Text>
-        </SectionMessage>
-      ) : null}
-      <DynamicTable
-        label="Issue counts by status"
-        head={{
-          cells: [
-            { key: 'status', content: 'Status', isSortable: true },
-            { key: 'count', content: 'Count', isSortable: true },
-          ],
-        }}
-        rows={summaryRows}
-      />
-      <Stack space="space.100">
-        <Label labelFor="status-filter">Filter issues</Label>
-        <Select
-          id="status-filter"
-          options={statusOptions}
-          value={statusOptions.find((option) => option.value === selectedStatus) || statusOptions[0]}
-          onChange={(option) => setSelectedStatus(option?.value || ALL_STATUSES)}
-        />
-      </Stack>
-      <DynamicTable
-        label="Board issues"
-        rowsPerPage={10}
-        defaultSortKey="status"
-        head={{
-          cells: [
-            { key: 'key', content: 'Key', isSortable: true, width: 15 },
-            { key: 'summary', content: 'Summary', isSortable: true },
-            { key: 'status', content: 'Status', isSortable: true, width: 20 },
-          ],
-        }}
-        rows={issueRows}
-        emptyView="No issues match this status."
-      />
-      <Inline space="space.100">
-        {(groups || []).map((group) => (
-          <Inline key={group.statusName} space="space.050">
-            <Lozenge appearance={statusAppearance(group.statusCategoryKey)}>{group.statusName}</Lozenge>
-            <Badge max={false}>{group.count}</Badge>
-          </Inline>
-        ))}
-      </Inline>
+      <Text>Choose the original Jira board call or the Teamwork Graph queries.</Text>
+      <Tabs id="issues-by-status-source">
+        <TabList>
+          <Tab>Jira board</Tab>
+          <Tab>Teamwork Graph</Tab>
+        </TabList>
+        <TabPanel>
+          <Stack space="space.200">
+            {echoMessage}
+            {boardError ? (
+              <SectionMessage appearance="error" title="Unable to load issues">
+                <Text>{boardError}</Text>
+              </SectionMessage>
+            ) : null}
+            {!boardError && !boardIssues.length ? (
+              <EmptyState
+                header="No issues on this board"
+                description="This board has no issues that you can view."
+              />
+            ) : null}
+            {!boardError && boardIssues.length ? (
+              <>
+                <Text>
+                  {boardData.total} issue{boardData.total === 1 ? '' : 's'} on this board, grouped by
+                  status from the Jira board API.
+                </Text>
+                {boardData.truncated ? (
+                  <SectionMessage appearance="warning" title="Partial results">
+                    <Text>Only the first {boardData.total} issues were loaded.</Text>
+                  </SectionMessage>
+                ) : null}
+                <DynamicTable
+                  label="Issue counts by status"
+                  head={{
+                    cells: [
+                      { key: 'status', content: 'Status', isSortable: true },
+                      { key: 'count', content: 'Count', isSortable: true },
+                    ],
+                  }}
+                  rows={statusSummaryRows(boardGroups)}
+                />
+                <Stack space="space.100">
+                  <Label labelFor="board-status-filter">Filter issues</Label>
+                  <Select
+                    id="board-status-filter"
+                    options={boardStatusOptions}
+                    value={
+                      boardStatusOptions.find((option) => option.value === boardStatus) ||
+                      boardStatusOptions[0]
+                    }
+                    onChange={(option) => setBoardStatus(option?.value || ALL_STATUSES)}
+                  />
+                </Stack>
+                <DynamicTable
+                  label="Board issues"
+                  rowsPerPage={10}
+                  defaultSortKey="status"
+                  head={{
+                    cells: [
+                      { key: 'key', content: 'Key', isSortable: true, width: 15 },
+                      { key: 'summary', content: 'Summary', isSortable: true },
+                      { key: 'status', content: 'Status', isSortable: true, width: 20 },
+                    ],
+                  }}
+                  rows={boardIssueRows(visibleBoardIssues)}
+                  emptyView="No issues match this status."
+                />
+                <Inline space="space.100">
+                  {boardGroups.map((group) => (
+                    <Inline key={group.statusName} space="space.050">
+                      <Lozenge appearance={statusAppearance(group.statusCategoryKey)}>
+                        {group.statusName}
+                      </Lozenge>
+                      <Badge max={false}>{group.count}</Badge>
+                    </Inline>
+                  ))}
+                </Inline>
+              </>
+            ) : null}
+          </Stack>
+        </TabPanel>
+        <TabPanel>
+          <Stack space="space.200">
+            {spaceError ? (
+              <SectionMessage appearance="error" title="Unable to load Teamwork Graph work">
+                <Text>{spaceError}</Text>
+              </SectionMessage>
+            ) : (
+              <SectionMessage appearance="success" title="Teamwork Graph data loaded">
+                <Text>
+                  Loaded {spaceData?.total || 0} work item{spaceData?.total === 1 ? '' : 's'} from
+                  the {projectKey || 'current'} Jira space through the Teamwork Graph API.
+                </Text>
+              </SectionMessage>
+            )}
+            <Tabs id="teamwork-graph-work">
+              <TabList>
+                <Tab>Space work</Tab>
+                <Tab>My work</Tab>
+                <Tab>Related work</Tab>
+              </TabList>
+              <TabPanel>
+                <Stack space="space.200">
+                  <Heading as="h3" size="small">
+                    Space work by status
+                  </Heading>
+                  <Text>
+                    These work items come from Teamwork Graph for this Jira space, grouped by status.
+                  </Text>
+                  {spaceData?.truncated ? (
+                    <SectionMessage appearance="warning" title="Partial results">
+                      <Text>Only the first {spaceData.total} graph work items were loaded.</Text>
+                    </SectionMessage>
+                  ) : null}
+                  {!spaceError && !graphIssues.length ? (
+                    <EmptyState
+                      header="No graph work items"
+                      description="Teamwork Graph returned no work items for this Jira space."
+                    />
+                  ) : null}
+                  {!spaceError && graphIssues.length ? (
+                    <>
+                      <DynamicTable
+                        label="Graph work item counts by status"
+                        head={{
+                          cells: [
+                            { key: 'status', content: 'Status', isSortable: true },
+                            { key: 'count', content: 'Count', isSortable: true },
+                          ],
+                        }}
+                        rows={statusSummaryRows(graphGroups)}
+                      />
+                      <Stack space="space.100">
+                        <Label labelFor="graph-status-filter">Filter work items</Label>
+                        <Select
+                          id="graph-status-filter"
+                          options={graphStatusOptions}
+                          value={
+                            graphStatusOptions.find((option) => option.value === graphStatus) ||
+                            graphStatusOptions[0]
+                          }
+                          onChange={(option) => setGraphStatus(option?.value || ALL_STATUSES)}
+                        />
+                      </Stack>
+                      <DynamicTable
+                        label="Space work items"
+                        rowsPerPage={10}
+                        defaultSortKey="status"
+                        head={{
+                          cells: [
+                            { key: 'key', content: 'Key', isSortable: true, width: 15 },
+                            { key: 'summary', content: 'Summary', isSortable: true },
+                            { key: 'assignee', content: 'Assignee', isSortable: true, width: 20 },
+                            { key: 'status', content: 'Status', isSortable: true, width: 20 },
+                          ],
+                        }}
+                        rows={graphWorkItemRows(visibleGraphIssues)}
+                        emptyView="No work items match this status."
+                      />
+                      <Inline space="space.100">
+                        {graphGroups.map((group) => (
+                          <Inline key={group.statusName} space="space.050">
+                            <Lozenge appearance={statusAppearance(group.statusCategoryKey)}>
+                              {group.statusName}
+                            </Lozenge>
+                            <Badge max={false}>{group.count}</Badge>
+                          </Inline>
+                        ))}
+                      </Inline>
+                    </>
+                  ) : null}
+                </Stack>
+              </TabPanel>
+              <TabPanel>
+                <Stack space="space.200">
+                  <Heading as="h3" size="small">
+                    My work
+                  </Heading>
+                  <Text>
+                    Work items assigned to you, or that you created, reported, updated, or viewed in
+                    the last 90 days.
+                  </Text>
+                  {myWorkError ? (
+                    <SectionMessage appearance="error" title="Unable to load my work">
+                      <Text>{myWorkError}</Text>
+                    </SectionMessage>
+                  ) : null}
+                  {myWork?.truncated ? (
+                    <SectionMessage appearance="warning" title="Partial results">
+                      <Text>Only the first {myWork.total} related work items were loaded.</Text>
+                    </SectionMessage>
+                  ) : null}
+                  {!myWorkError && !(myWork?.issues || []).length ? (
+                    <EmptyState
+                      header="No related work"
+                      description="Teamwork Graph returned no work items for your account in the last 90 days."
+                    />
+                  ) : null}
+                  {(myWork?.issues || []).length ? (
+                    <DynamicTable
+                      label="My Teamwork Graph work items"
+                      rowsPerPage={10}
+                      defaultSortKey="status"
+                      head={{
+                        cells: [
+                          { key: 'key', content: 'Key', isSortable: true, width: 15 },
+                          { key: 'summary', content: 'Summary', isSortable: true },
+                          { key: 'assignee', content: 'Assignee', isSortable: true, width: 20 },
+                          { key: 'status', content: 'Status', isSortable: true, width: 20 },
+                        ],
+                      }}
+                      rows={graphWorkItemRows(myWork.issues)}
+                    />
+                  ) : null}
+                </Stack>
+              </TabPanel>
+              <TabPanel>
+                <Stack space="space.200">
+                  <Heading as="h3" size="small">
+                    Related work
+                  </Heading>
+                  <Text>
+                    Choose a space work item to traverse parent, child, blocking, and linked items in
+                    Teamwork Graph.
+                  </Text>
+                  {!graphIssues.length ? (
+                    <EmptyState
+                      header="No work items to relate"
+                      description="Load space work items first, then pick one to see related graph work."
+                    />
+                  ) : (
+                    <Stack space="space.100">
+                      <Label labelFor="related-work-item">Work item</Label>
+                      <Select
+                        id="related-work-item"
+                        options={relatedOptions}
+                        value={relatedOptions.find((option) => option.value === selectedWorkItemId)}
+                        onChange={(option) => setSelectedWorkItemId(option?.value || '')}
+                        placeholder="Select a work item"
+                      />
+                    </Stack>
+                  )}
+                  {relatedLoading ? <Spinner label="Loading related work" size="medium" /> : null}
+                  {relatedError ? (
+                    <SectionMessage appearance="error" title="Unable to load related work">
+                      <Text>{relatedError}</Text>
+                    </SectionMessage>
+                  ) : null}
+                  {relatedWork && !relatedWork.issues.length ? (
+                    <EmptyState
+                      header="No related work"
+                      description="Teamwork Graph found no parent, child, blocking, or linked work items."
+                    />
+                  ) : null}
+                  {relatedWork?.issues?.length ? (
+                    <DynamicTable
+                      label="Related Teamwork Graph work items"
+                      rowsPerPage={10}
+                      defaultSortKey="status"
+                      head={{
+                        cells: [
+                          { key: 'key', content: 'Key', isSortable: true, width: 15 },
+                          { key: 'summary', content: 'Summary', isSortable: true },
+                          { key: 'assignee', content: 'Assignee', isSortable: true, width: 20 },
+                          { key: 'status', content: 'Status', isSortable: true, width: 20 },
+                        ],
+                      }}
+                      rows={graphWorkItemRows(relatedWork.issues)}
+                    />
+                  ) : null}
+                </Stack>
+              </TabPanel>
+            </Tabs>
+          </Stack>
+        </TabPanel>
+      </Tabs>
     </Stack>
   );
 };
