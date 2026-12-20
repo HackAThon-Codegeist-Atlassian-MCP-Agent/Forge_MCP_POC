@@ -1,0 +1,22 @@
+modules:
+  jira:boardAction:
+    - key: jira-board-action
+      resource: main-ui-kit/entry
+      resolver:
+        function: resolver
+      render: native
+      title: Hello World
+  function:
+    - key: resolver
+      handler: jira-board-action.handler
+resources:
+  - key: main-ui-kit
+    path: src/frontend/main-ui-kit
+    entry:
+      entry: jira-board-action.jsx
+app:
+  runtime:
+    name: nodejs26.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/41acd164-5daf-452c-9c54-805a8b2d8a38
