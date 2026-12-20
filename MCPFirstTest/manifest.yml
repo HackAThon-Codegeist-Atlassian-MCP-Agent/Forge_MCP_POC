@@ -5,7 +5,8 @@ modules:
       resolver:
         function: resolver
       render: native
-      title: Hello World
+      title: Issues by status
+      viewportSize: large
   function:
     - key: resolver
       handler: jira-board-action.handler
@@ -14,6 +15,10 @@ resources:
     path: src/frontend/main-ui-kit
     entry:
       entry: jira-board-action.jsx
+permissions:
+  scopes:
+    - read:board-scope:jira-software
+    - read:issue-details:jira
 app:
   runtime:
     name: nodejs26.x
