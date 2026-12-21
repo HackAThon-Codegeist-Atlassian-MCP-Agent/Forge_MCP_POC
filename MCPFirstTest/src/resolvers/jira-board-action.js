@@ -1,5 +1,18 @@
 import Resolver from '@forge/resolver';
 import api, { route } from '@forge/api';
+import { kvs } from '@forge/kvs';
+import {
+  CONNECTION_ID_KEY,
+  DEMO_TRACKER_ITEMS,
+  LAST_INGEST_KEY,
+  WORK_ITEM_LEVELS,
+  allocateUserItemId,
+  getDemoTrackerItem,
+  getUserItems,
+  ingestItems,
+  saveUserItems,
+} from '../connector/demo-tracker';
+import { closeJiraWorkItem, createJiraWorkItem } from '../connector/jira-actions';
 
 const resolver = new Resolver();
 
@@ -288,7 +301,7 @@ resolver.define('echoTeamworkGraph', async () => {
 
 // Consume path: load every work item in the current Jira space from Teamwork Graph,
 // then group those graph objects by status for the board-action modal.
-resolver.define('getSpaceWorkItemsFromGraph', async ({ payload, context }) => {
+export const getSpaceWorkItemsFromGraph = async ({ payload, context }) => {
   try {
     const cloudId = String(context?.cloudId || '');
     const projectId = String(payload?.projectId || context?.extension?.project?.id || '');
@@ -329,7 +342,7 @@ resolver.define('getSpaceWorkItemsFromGraph', async ({ payload, context }) => {
     console.error('getSpaceWorkItemsFromGraph failed:', message);
     return { error: message };
   }
-});
+};
 
 // Consume path: load Jira work items related to the current user in the last 90 days.
 resolver.define('getMyWorkItemsFromGraph', async ({ context }) => {
@@ -397,5 +410,222 @@ resolver.define('getRelatedWorkItemsFromGraph', async ({ payload }) => {
     return { error: message };
   }
 });
+
+// Consume path for connector data: read the demo tracker work items back from
+// Teamwork Graph by the external IDs that were ingested on Connect.
+export const getIngestedWorkItems = async () => {
+  try {
+    const connectionId = await kvs.get(CONNECTION_ID_KEY);
+    const lastIngest = await kvs.get(LAST_INGEST_KEY);
+
+    if (!connectionId) {
+      return {
+        connected: false,
+        total: 0,
+        issues: [],
+        lastIngest: lastIngest || null,
+      };
+    }
+
+    const userItems = await getUserItems();
+    const catalogById = {};
+
+    for (const item of userItems) {
+      catalogById[item.id] = item;
+    }
+
+    const issues = [];
+    const readableItems = [...DEMO_TRACKER_ITEMS, ...userItems];
+
+    for (const item of readableItems) {
+      const ingestedItem = await getDemoTrackerItem(connectionId, item.id);
+
+      if (ingestedItem) {
+        const catalogItem = catalogById[item.id] || {};
+        issues.push({
+          ...ingestedItem,
+          statusName:
+            ingestedItem.statusName && ingestedItem.statusName !== 'Unknown'
+              ? ingestedItem.statusName
+              : item.status || 'Unknown',
+          level: catalogItem.level || '',
+          jiraKey: catalogItem.jiraKey || '',
+          jiraUrl: catalogItem.jiraUrl || '',
+        });
+      }
+    }
+
+    return {
+      connected: true,
+      connectionId,
+      total: issues.length,
+      issues,
+      lastIngest: lastIngest || null,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unknown ingested work error';
+    console.error('getIngestedWorkItems failed:', message);
+    return { error: message };
+  }
+};
+
+// Post-connect write path: create a story, task, or feature in Teamwork Graph
+// and in the current Jira project without reconnecting Demo Tracker.
+export const createWorkItem = async ({ payload, context }) => {
+  try {
+    const connectionId = await kvs.get(CONNECTION_ID_KEY);
+    const summary = String(payload?.summary || '').trim();
+    const description = String(payload?.description || '').trim();
+    const level = String(payload?.level || '').trim();
+    const projectKey = String(payload?.projectKey || context?.extension?.project?.key || '');
+    const location = String(payload?.location || context?.extension?.location || '');
+    let siteUrl = '';
+
+    try {
+      siteUrl = location ? new URL(location).origin : '';
+    } catch (urlError) {
+      siteUrl = '';
+    }
+    const levelConfig = WORK_ITEM_LEVELS[level];
+
+    if (!connectionId) {
+      return { error: 'Connect Demo Tracker before creating work items.' };
+    }
+
+    if (!summary) {
+      return { error: 'Enter a summary before creating work.' };
+    }
+
+    if (!levelConfig) {
+      return { error: 'Choose story, task, or feature.' };
+    }
+
+    const itemId = await allocateUserItemId();
+    const item = {
+      id: itemId,
+      displayName: summary,
+      description: description || summary,
+      status: 'To Do',
+      subtype: levelConfig.subtype,
+      url: `https://example.com/demo-tracker/${itemId}`,
+      level,
+    };
+
+    const ingestResult = await ingestItems(connectionId, [item]);
+
+    if (!ingestResult.success) {
+      return { error: ingestResult.error };
+    }
+
+    const jiraResult = await createJiraWorkItem({
+      projectKey,
+      summary,
+      description: description || summary,
+      level,
+    });
+
+    if (jiraResult.error) {
+      const userItems = await getUserItems();
+      await saveUserItems([...userItems, item]);
+      return {
+        error: `Graph item ${itemId} was created, but Jira create failed: ${jiraResult.error}`,
+        item,
+      };
+    }
+
+    const jiraUrl = siteUrl ? `${siteUrl}/browse/${jiraResult.key}` : '';
+    const savedItem = {
+      ...item,
+      jiraKey: jiraResult.key,
+      jiraId: jiraResult.id,
+      jiraUrl,
+      url: jiraUrl || item.url,
+    };
+
+    // Keep the Jira URL on the graph object so the ingested table can link to TES.
+    await ingestItems(connectionId, [savedItem]);
+
+    const userItems = await getUserItems();
+    await saveUserItems([...userItems, savedItem]);
+
+    console.log(`[connector] Created ${itemId} and ${jiraResult.key}`);
+
+    return {
+      success: true,
+      item: savedItem,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unknown create work item error';
+    console.error('createWorkItem failed:', message);
+    return { error: message };
+  }
+};
+
+// Post-connect close path: mark the graph item Done and transition the mapped Jira issue.
+export const closeWorkItem = async ({ payload }) => {
+  try {
+    const connectionId = await kvs.get(CONNECTION_ID_KEY);
+    const externalId = String(payload?.externalId || '').trim();
+
+    if (!connectionId) {
+      return { error: 'Connect Demo Tracker before closing work items.' };
+    }
+
+    if (!externalId) {
+      return { error: 'A Demo Tracker item ID is required to close work.' };
+    }
+
+    const userItems = await getUserItems();
+    const catalogItem = userItems.find((item) => item.id === externalId);
+    const seedItem = DEMO_TRACKER_ITEMS.find((item) => item.id === externalId);
+    const currentItem = catalogItem || seedItem;
+
+    if (!currentItem) {
+      return { error: `${externalId} is not a Demo Tracker work item.` };
+    }
+
+    const closedItem = {
+      ...currentItem,
+      status: 'Done',
+    };
+
+    const ingestResult = await ingestItems(connectionId, [closedItem]);
+
+    if (!ingestResult.success) {
+      return { error: ingestResult.error };
+    }
+
+    if (catalogItem) {
+      await saveUserItems(
+        userItems.map((item) => (item.id === externalId ? { ...item, status: 'Done' } : item))
+      );
+    }
+
+    const jiraResult = await closeJiraWorkItem(catalogItem?.jiraKey);
+
+    if (jiraResult.error) {
+      return {
+        error: `Graph item ${externalId} was closed, but Jira close failed: ${jiraResult.error}`,
+      };
+    }
+
+    console.log(`[connector] Closed ${externalId}`);
+
+    return {
+      success: true,
+      item: closedItem,
+      jiraKey: catalogItem?.jiraKey || '',
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unknown close work item error';
+    console.error('closeWorkItem failed:', message);
+    return { error: message };
+  }
+};
+
+resolver.define('getSpaceWorkItemsFromGraph', getSpaceWorkItemsFromGraph);
+resolver.define('getIngestedWorkItems', getIngestedWorkItems);
+resolver.define('createWorkItem', createWorkItem);
+resolver.define('closeWorkItem', closeWorkItem);
 
 export const handler = resolver.getDefinitions();

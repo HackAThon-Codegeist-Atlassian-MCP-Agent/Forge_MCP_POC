@@ -1,12 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import ForgeReconciler, {
   Badge,
+  Button,
   DynamicTable,
   EmptyState,
+  Form,
+  FormFooter,
+  FormHeader,
   Heading,
   Inline,
   Label,
   Link,
+  LoadingButton,
   Lozenge,
   SectionMessage,
   Select,
@@ -17,11 +22,19 @@ import ForgeReconciler, {
   TabPanel,
   Tabs,
   Text,
+  TextArea,
+  Textfield,
   useProductContext,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
 const ALL_STATUSES = 'all';
+
+const WORK_LEVEL_OPTIONS = [
+  { label: 'Story', value: 'story' },
+  { label: 'Task', value: 'task' },
+  { label: 'Feature', value: 'feature' },
+];
 
 const statusAppearance = (statusCategoryKey) => {
   if (statusCategoryKey === 'done') {
@@ -131,6 +144,15 @@ const App = () => {
   const [relatedWork, setRelatedWork] = useState(null);
   const [relatedError, setRelatedError] = useState('');
   const [relatedLoading, setRelatedLoading] = useState(false);
+  const [ingestedWork, setIngestedWork] = useState(null);
+  const [ingestedError, setIngestedError] = useState('');
+  const [workLevel, setWorkLevel] = useState('story');
+  const [actionMessage, setActionMessage] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [creatingWork, setCreatingWork] = useState(false);
+  const [closingItemId, setClosingItemId] = useState('');
+  const [summary, setSummary] = useState('');
+  const [description, setDescription] = useState('');
 
   useEffect(() => {
     if (!context) {
@@ -152,16 +174,22 @@ const App = () => {
       setSelectedWorkItemId('');
       setBoardStatus(ALL_STATUSES);
       setGraphStatus(ALL_STATUSES);
+      setIngestedWork(null);
+      setIngestedError('');
+      setActionMessage('');
+      setActionError('');
 
       try {
-        // Load the original Jira board call and the Teamwork Graph queries together
-        // so the user can switch tabs without waiting for a second request.
-        const [boardResult, echoResult, spaceResult, myWorkResult] = await Promise.all([
-          invoke('getBoardIssuesByStatus', { boardId }),
-          invoke('echoTeamworkGraph'),
-          invoke('getSpaceWorkItemsFromGraph', { projectId, projectKey }),
-          invoke('getMyWorkItemsFromGraph'),
-        ]);
+        // Load the original Jira board call, Teamwork Graph queries, and ingested
+        // connector work together so the user can switch tabs without waiting.
+        const [boardResult, echoResult, spaceResult, myWorkResult, ingestedResult] =
+          await Promise.all([
+            invoke('getBoardIssuesByStatus', { boardId }),
+            invoke('echoTeamworkGraph'),
+            invoke('getSpaceWorkItemsFromGraph', { projectId, projectKey }),
+            invoke('getMyWorkItemsFromGraph'),
+            invoke('getIngestedWorkItems'),
+          ]);
 
         if (echoResult?.error) {
           setEchoError(echoResult.error);
@@ -185,6 +213,12 @@ const App = () => {
           setMyWorkError(myWorkResult.error);
         } else {
           setMyWork(myWorkResult);
+        }
+
+        if (ingestedResult?.error) {
+          setIngestedError(ingestedResult.error);
+        } else {
+          setIngestedWork(ingestedResult);
         }
       } catch (invokeError) {
         const message =
@@ -262,6 +296,84 @@ const App = () => {
     [graphIssues]
   );
 
+  const refreshIngestedWork = async () => {
+    const ingestedResult = await invoke('getIngestedWorkItems');
+
+    if (ingestedResult?.error) {
+      setIngestedError(ingestedResult.error);
+      return;
+    }
+
+    setIngestedError('');
+    setIngestedWork(ingestedResult);
+  };
+
+  const onCreateWork = async () => {
+    setCreatingWork(true);
+    setActionError('');
+    setActionMessage('');
+
+    try {
+      const result = await invoke('createWorkItem', {
+        summary: String(summary || '').trim(),
+        description: String(description || '').trim(),
+        level: workLevel,
+        projectKey,
+        location: context?.extension?.location || '',
+      });
+
+      if (result?.error) {
+        setActionError(result.error);
+        await refreshIngestedWork();
+        return;
+      }
+
+      setSummary('');
+      setDescription('');
+      setActionMessage(
+        `Created ${result?.item?.id || 'work item'}${
+          result?.item?.jiraKey ? ` and ${result.item.jiraKey}` : ''
+        }.`
+      );
+      await refreshIngestedWork();
+    } catch (invokeError) {
+      const message =
+        invokeError instanceof Error ? invokeError.message : 'Failed to create the work item.';
+      console.error('Failed to create the work item:', invokeError);
+      setActionError(message);
+    } finally {
+      setCreatingWork(false);
+    }
+  };
+
+  const onCloseWork = async (externalId) => {
+    setClosingItemId(externalId);
+    setActionError('');
+    setActionMessage('');
+
+    try {
+      const result = await invoke('closeWorkItem', { externalId });
+
+      if (result?.error) {
+        setActionError(result.error);
+        await refreshIngestedWork();
+        return;
+      }
+
+      setActionMessage(
+        `Closed ${externalId}${result?.jiraKey ? ` and ${result.jiraKey}` : ''}.`
+      );
+      await refreshIngestedWork();
+    } catch (invokeError) {
+      const message =
+        invokeError instanceof Error ? invokeError.message : 'Failed to close the work item.';
+      console.error('Failed to close the work item:', invokeError);
+      setActionError(message);
+    } finally {
+      setClosingItemId('');
+    }
+  };
+
   const echoMessage = echoError ? (
     <SectionMessage appearance="error" title="Teamwork Graph echo failed">
       <Text>{echoError}</Text>
@@ -281,11 +393,12 @@ const App = () => {
       <Heading as="h2" size="medium">
         Issues by status
       </Heading>
-      <Text>Choose the original Jira board call or the Teamwork Graph queries.</Text>
+      <Text>Choose the original Jira board call, Teamwork Graph queries, or ingested connector work.</Text>
       <Tabs id="issues-by-status-source">
         <TabList>
           <Tab>Jira board</Tab>
           <Tab>Teamwork Graph</Tab>
+          <Tab>Ingested work</Tab>
         </TabList>
         <TabPanel>
           <Stack space="space.200">
@@ -554,6 +667,152 @@ const App = () => {
                 </Stack>
               </TabPanel>
             </Tabs>
+          </Stack>
+        </TabPanel>
+        <TabPanel>
+          <Stack space="space.200">
+            <Heading as="h3" size="small">
+              Ingested work
+            </Heading>
+            <Text>
+              These work items were written into Teamwork Graph by the Demo Tracker connector, then
+              read back by external ID. After Connect, you can create or close work from this tab.
+            </Text>
+            {ingestedError ? (
+              <SectionMessage appearance="error" title="Unable to load ingested work">
+                <Text>{ingestedError}</Text>
+              </SectionMessage>
+            ) : null}
+            {actionError ? (
+              <SectionMessage appearance="error" title="Work item action failed">
+                <Text>{actionError}</Text>
+              </SectionMessage>
+            ) : null}
+            {actionMessage ? (
+              <SectionMessage appearance="success" title="Work item updated">
+                <Text>{actionMessage}</Text>
+              </SectionMessage>
+            ) : null}
+            {!ingestedError && !ingestedWork?.connected ? (
+              <EmptyState
+                header="Connector is not connected"
+                description="Connect Demo Tracker in Atlassian Administration, then reopen this board action."
+              />
+            ) : null}
+            {ingestedWork?.connected ? (
+              <Form onSubmit={onCreateWork}>
+                <FormHeader
+                  title="Create work after Connect"
+                  description="This writes a new Demo Tracker item into Teamwork Graph and creates the matching TES issue."
+                />
+                <Stack space="space.100">
+                  <Label labelFor="work-level">Level</Label>
+                  <Select
+                    id="work-level"
+                    options={WORK_LEVEL_OPTIONS}
+                    value={
+                      WORK_LEVEL_OPTIONS.find((option) => option.value === workLevel) ||
+                      WORK_LEVEL_OPTIONS[0]
+                    }
+                    onChange={(option) => setWorkLevel(option?.value || 'story')}
+                  />
+                </Stack>
+                <Stack space="space.100">
+                  <Label labelFor="work-summary">Summary</Label>
+                  <Textfield
+                    id="work-summary"
+                    value={summary}
+                    onChange={(event) => setSummary(event?.target?.value || '')}
+                    placeholder="Add login page"
+                    isRequired
+                  />
+                </Stack>
+                <Stack space="space.100">
+                  <Label labelFor="work-description">Description</Label>
+                  <TextArea
+                    id="work-description"
+                    value={description}
+                    onChange={(event) => setDescription(event?.target?.value || '')}
+                    placeholder="Optional details for the graph item and Jira issue"
+                  />
+                </Stack>
+                <FormFooter>
+                  <LoadingButton appearance="primary" type="submit" isLoading={creatingWork}>
+                    Create work
+                  </LoadingButton>
+                </FormFooter>
+              </Form>
+            ) : null}
+            {!ingestedError && ingestedWork?.connected && !(ingestedWork.issues || []).length ? (
+              <EmptyState
+                header="No ingested work items"
+                description="The connector is connected, but Teamwork Graph returned none of the demo tracker items yet."
+              />
+            ) : null}
+            {(ingestedWork?.issues || []).length ? (
+              <DynamicTable
+                label="Ingested Demo Tracker work items"
+                rowsPerPage={10}
+                defaultSortKey="status"
+                head={{
+                  cells: [
+                    { key: 'key', content: 'Key', isSortable: true, width: 12 },
+                    { key: 'summary', content: 'Summary', isSortable: true },
+                    { key: 'jira', content: 'Jira', isSortable: true, width: 12 },
+                    { key: 'status', content: 'Status', isSortable: true, width: 14 },
+                    { key: 'actions', content: 'Actions', width: 14 },
+                  ],
+                }}
+                rows={(ingestedWork.issues || []).map((issue) => ({
+                  key: issue.id || issue.key,
+                  cells: [
+                    {
+                      key: `${issue.key}-key`,
+                      content: issue.url ? (
+                        <Link href={issue.url} openNewTab>
+                          {issue.key}
+                        </Link>
+                      ) : (
+                        issue.key
+                      ),
+                    },
+                    { key: `${issue.key}-summary`, content: issue.summary },
+                    {
+                      key: `${issue.key}-jira`,
+                      content: issue.jiraKey ? (
+                        issue.jiraUrl ? (
+                          <Link href={issue.jiraUrl} openNewTab>
+                            {issue.jiraKey}
+                          </Link>
+                        ) : (
+                          issue.jiraKey
+                        )
+                      ) : (
+                        '—'
+                      ),
+                    },
+                    {
+                      key: `${issue.key}-status`,
+                      content: <Lozenge>{issue.statusName}</Lozenge>,
+                    },
+                    {
+                      key: `${issue.key}-actions`,
+                      content:
+                        issue.statusName === 'Done' ? (
+                          'Closed'
+                        ) : (
+                          <Button
+                            onClick={() => onCloseWork(issue.key)}
+                            isDisabled={Boolean(closingItemId)}
+                          >
+                            {closingItemId === issue.key ? 'Closing...' : 'Close'}
+                          </Button>
+                        ),
+                    },
+                  ],
+                }))}
+              />
+            ) : null}
           </Stack>
         </TabPanel>
       </Tabs>

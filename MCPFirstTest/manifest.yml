@@ -7,25 +7,149 @@ modules:
       render: native
       title: Issues by status
       viewportSize: large
+  graph:connector:
+    - key: demo-tracker-connector
+      name: Demo Tracker
+      capabilities:
+        replicatesPermissions: false
+        syncFidelity: upsert
+        supportsIncrementalSync: false
+      icons:
+        light: resource:connector-icons;demo-tracker-light.svg
+        dark: resource:connector-icons;demo-tracker-dark.svg
+      objectTypes:
+        - atlassian:work-item
+      datasource:
+        onConnectionChange:
+          function: on-connection-change
+  rovo:mcp:
+    - key: ssahq-geeks-mcp
+      name: ssahq-geeks MCP
+      tools:
+        - ssahq-geeks-list-ingested-work
+        - ssahq-geeks-create-work-item
+        - ssahq-geeks-close-work-item
+        - ssahq-geeks-list-space-work
+  action:
+    - key: ssahq-geeks-list-ingested-work
+      name: List ingested work
+      function: mcp-list-ingested
+      actionVerb: GET
+      description: >
+        List Demo Tracker work items that this app ingested into Teamwork Graph.
+        Use this when the user asks for ingested work, Demo Tracker items, or
+        connector status on ssahq-geeks.
+      inputs:
+        statusFilter:
+          title: Status filter
+          type: string
+          required: false
+          description: Optional status name such as To Do, In Progress, or Done.
+    - key: ssahq-geeks-create-work-item
+      name: Create work item
+      function: mcp-create-work
+      actionVerb: CREATE
+      description: >
+        Create a story, task, or feature in Teamwork Graph and in the TES Jira
+        project after Demo Tracker is connected. Use this when the user asks to
+        add new work on ssahq-geeks.
+      inputs:
+        summary:
+          title: Summary
+          type: string
+          required: true
+          description: Short title for the new work item.
+        level:
+          title: Level
+          type: string
+          required: true
+          description: Work level. Use story, task, or feature.
+        description:
+          title: Description
+          type: string
+          required: false
+          description: Optional longer description for the new work item.
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Jira project key. Defaults to TES when omitted.
+    - key: ssahq-geeks-close-work-item
+      name: Close work item
+      function: mcp-close-work
+      actionVerb: UPDATE
+      description: >
+        Close a Demo Tracker work item and its mapped TES Jira issue. Use this
+        when the user asks to close or complete ingested work on ssahq-geeks.
+      inputs:
+        externalId:
+          title: External ID
+          type: string
+          required: true
+          description: Demo Tracker item ID such as DEMO-4.
+    - key: ssahq-geeks-list-space-work
+      name: List space work
+      function: mcp-list-space
+      actionVerb: GET
+      description: >
+        List Jira work items for a space from Teamwork Graph. Use this when the
+        user asks for TES issues or space work on ssahq-geeks.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Jira project key. Defaults to TES when omitted.
+        projectId:
+          title: Project ID
+          type: string
+          required: false
+          description: Jira project ID. Defaults to 10033 for TES when omitted.
   function:
     - key: resolver
       handler: jira-board-action.handler
+    - key: on-connection-change
+      handler: connector.onConnectionChangeHandler
+    - key: mcp-list-ingested
+      handler: mcp-actions.listIngestedWork
+    - key: mcp-create-work
+      handler: mcp-actions.createWork
+    - key: mcp-close-work
+      handler: mcp-actions.closeWork
+    - key: mcp-list-space
+      handler: mcp-actions.listSpaceWork
 resources:
   - key: main-ui-kit
     path: src/frontend/main-ui-kit
     entry:
       entry: jira-board-action.jsx
+  - key: connector-icons
+    path: static/icons
 permissions:
   scopes:
     - read:board-scope:jira-software
     - read:issue-details:jira
+    - read:jira-work
+    - write:jira-work
     - read:graph:issue:jira
     - read:graph:issue-status:jira
     - read:graph:user:atlassian
     - read:graph:project:jira
+    - read:object:jira
+    - write:object:jira
+    - delete:object:jira
+    - storage:app
 app:
   runtime:
     name: nodejs26.x
     memoryMB: 256
     architecture: arm64
   id: ari:cloud:ecosystem::app/41acd164-5daf-452c-9c54-805a8b2d8a38
+  rovo:
+    tag: ssahq
+    description: List, create, and close TES and Demo Tracker work
+    keywords:
+      - jira
+      - graph
+      - ingest
+      - work
